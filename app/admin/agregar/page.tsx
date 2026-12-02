@@ -1,10 +1,13 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, useEffect, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Upload } from "lucide-react";
+import { Upload, Sparkles, Loader2 } from "lucide-react";
+import { removeBackground } from "@imgly/background-removal";
 import { supabase } from "@/lib/supabase";
 import { convertToWebp } from "@/lib/imageToWebp";
+
+type AngleKey = "front" | "side" | "back";
 
 export default function AdminAgregarPage() {
   const router = useRouter();
@@ -14,14 +17,76 @@ export default function AdminAgregarPage() {
   const [price, setPrice] = useState("449");
   const [modality, setModality] = useState<"express" | "importacion">("express");
   const [description, setDescription] = useState("");
+
+  // Interruptor de recorte automático de fondo
+  const [autoRemoveBg, setAutoRemoveBg] = useState(true);
+
+  // Archivos ya listos (recortados o originales) y sus vistas previas
   const [frontFile, setFrontFile] = useState<File | null>(null);
   const [sideFile, setSideFile] = useState<File | null>(null);
   const [backFile, setBackFile] = useState<File | null>(null);
+
+  const [previews, setPreviews] = useState<{
+    front: string | null;
+    side: string | null;
+    back: string | null;
+  }>({ front: null, side: null, back: null });
+
+  const [processingSlot, setProcessingSlot] = useState<AngleKey | null>(null);
   const [savingCap, setSavingCap] = useState(false);
   const [capFeedback, setCapFeedback] = useState<string | null>(null);
 
+  // Limpiar URLs temporales de vista previa al desmontar
+  useEffect(() => {
+    return () => {
+      if (previews.front) URL.revokeObjectURL(previews.front);
+      if (previews.side) URL.revokeObjectURL(previews.side);
+      if (previews.back) URL.revokeObjectURL(previews.back);
+    };
+  }, [previews]);
+
+  const handleImageSelect = async (slot: AngleKey, rawFile: File | null) => {
+    if (!rawFile) return;
+
+    setCapFeedback(null);
+    let finalFile = rawFile;
+
+    if (autoRemoveBg) {
+      setProcessingSlot(slot);
+      try {
+        // Recorta el fondo en el navegador y devuelve un Blob PNG transparente
+        const transparentBlob = await removeBackground(rawFile, {
+          output: { format: "image/png", quality: 0.92 },
+        });
+        const baseName = rawFile.name.replace(/\.[^/.]+$/, "");
+        finalFile = new File([transparentBlob], `${baseName}.png`, {
+          type: "image/png",
+        });
+      } catch (err) {
+        console.error("Error quitando fondo:", err);
+        setCapFeedback(
+          "No se pudo quitar el fondo automáticamente; se usará la imagen original."
+        );
+      } finally {
+        setProcessingSlot(null);
+      }
+    }
+
+    const previewUrl = URL.createObjectURL(finalFile);
+
+    setPreviews((prev) => {
+      if (prev[slot]) URL.revokeObjectURL(prev[slot]!);
+      return { ...prev, [slot]: previewUrl };
+    });
+
+    if (slot === "front") setFrontFile(finalFile);
+    if (slot === "side") setSideFile(finalFile);
+    if (slot === "back") setBackFile(finalFile);
+  };
+
   const uploadCapImage = async (file: File, slug: string, label: string) => {
-    const webpFile = await convertToWebp(file, 1400, 0.85);
+    // convertToWebp conserva el canal alfa (transparencia) al convertir a WebP
+    const webpFile = await convertToWebp(file, 1400, 0.88);
     const path = `${slug}/${label}-${Date.now()}.webp`;
     const { error } = await supabase.storage
       .from("gorras")
@@ -87,6 +152,17 @@ export default function AdminAgregarPage() {
       setSavingCap(false);
     }
   };
+
+  const slots: {
+    key: AngleKey;
+    label: string;
+    file: File | null;
+    required?: boolean;
+  }[] = [
+    { key: "front", label: "1. Frente *", file: frontFile, required: true },
+    { key: "side", label: "2. Perfil (opc.)", file: sideFile },
+    { key: "back", label: "3. Atrás (opc.)", file: backFile },
+  ];
 
   return (
     <div className="max-w-2xl">
@@ -196,58 +272,88 @@ export default function AdminAgregarPage() {
           />
         </div>
 
-        {/* Subida de fotos */}
+        {/* Subida de fotos con recorte automático */}
         <div className="space-y-3 border-t border-[#2A2A2A] pt-4">
-          <p className="text-xs font-semibold text-zinc-300">
-            Fotografías de la gorra (se optimizan a WebP y suben directo)
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-zinc-300">
+              Fotografías de la gorra
+            </p>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#2A2A2A] bg-[#080808] px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-zinc-600">
+              <input
+                type="checkbox"
+                checked={autoRemoveBg}
+                onChange={(e) => setAutoRemoveBg(e.target.checked)}
+                className="accent-emerald-400"
+              />
+              <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Quitar fondo blanco automático</span>
+            </label>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-3">
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[#2A2A2A] bg-[#080808] p-4 text-center hover:border-zinc-500">
-              <Upload className="h-4 w-4 text-zinc-400" />
-              <span className="mt-1.5 text-xs font-semibold">1. Frente *</span>
-              <span className="mt-0.5 line-clamp-1 text-[10px] text-zinc-500">
-                {frontFile ? frontFile.name : "Elegir imagen"}
-              </span>
-              <input
-                type="file"
-                accept="image/*"
-                required
-                onChange={(e) => setFrontFile(e.target.files?.[0] || null)}
-                className="hidden"
-              />
-            </label>
+            {slots.map(({ key, label, file, required }) => {
+              const isProcessing = processingSlot === key;
+              const previewUrl = previews[key];
 
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[#2A2A2A] bg-[#080808] p-4 text-center hover:border-zinc-500">
-              <Upload className="h-4 w-4 text-zinc-400" />
-              <span className="mt-1.5 text-xs font-semibold">
-                2. Perfil (opc.)
-              </span>
-              <span className="mt-0.5 line-clamp-1 text-[10px] text-zinc-500">
-                {sideFile ? sideFile.name : "Elegir imagen"}
-              </span>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(e) => setSideFile(e.target.files?.[0] || null)}
-                className="hidden"
-              />
-            </label>
+              return (
+                <label
+                  key={key}
+                  className={`relative flex min-h-[160px] cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed bg-[#080808] p-3 text-center transition-colors ${
+                    previewUrl
+                      ? "border-emerald-500/40"
+                      : "border-[#2A2A2A] hover:border-zinc-500"
+                  }`}
+                >
+                  {isProcessing ? (
+                    <div className="flex flex-col items-center gap-2 py-4">
+                      <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
+                      <span className="text-[11px] font-semibold text-emerald-300">
+                        Quitando fondo...
+                      </span>
+                      <span className="text-[10px] text-zinc-500">
+                        (1ra vez descarga modelo IA)
+                      </span>
+                    </div>
+                  ) : previewUrl ? (
+                    <>
+                      <img
+                        src={previewUrl}
+                        alt={label}
+                        className="h-24 w-full object-contain"
+                      />
+                      <span className="mt-2 text-xs font-semibold text-[#F4F4F0]">
+                        {label}
+                      </span>
+                      <span className="text-[10px] text-emerald-400">
+                        Clic para cambiar
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="h-4 w-4 text-zinc-400" />
+                      <span className="mt-1.5 text-xs font-semibold">
+                        {label}
+                      </span>
+                      <span className="mt-0.5 line-clamp-1 text-[10px] text-zinc-500">
+                        {file ? file.name : "Elegir imagen"}
+                      </span>
+                    </>
+                  )}
 
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[#2A2A2A] bg-[#080808] p-4 text-center hover:border-zinc-500">
-              <Upload className="h-4 w-4 text-zinc-400" />
-              <span className="mt-1.5 text-xs font-semibold">
-                3. Atrás (opc.)
-              </span>
-              <span className="mt-0.5 line-clamp-1 text-[10px] text-zinc-500">
-                {backFile ? backFile.name : "Elegir imagen"}
-              </span>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(e) => setBackFile(e.target.files?.[0] || null)}
-                className="hidden"
-              />
-            </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    required={required && !file}
+                    disabled={processingSlot !== null}
+                    onChange={(e) =>
+                      handleImageSelect(key, e.target.files?.[0] || null)
+                    }
+                    className="hidden"
+                  />
+                </label>
+              );
+            })}
           </div>
         </div>
 
@@ -257,12 +363,14 @@ export default function AdminAgregarPage() {
 
         <button
           type="submit"
-          disabled={savingCap}
+          disabled={savingCap || processingSlot !== null}
           className="w-full rounded-[28px] bg-[#F4F4F0] py-3.5 text-sm font-bold text-[#080808] transition-colors hover:bg-white disabled:opacity-50"
         >
-          {savingCap
-            ? "Optimizando fotos y guardando..."
-            : "Publicar gorra en catálogo"}
+          {processingSlot !== null
+            ? "Recortando fondo de imagen..."
+            : savingCap
+              ? "Optimizando fotos y guardando..."
+              : "Publicar gorra en catálogo"}
         </button>
       </form>
     </div>
